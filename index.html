@@ -73,6 +73,17 @@ const BRICK_W = (W - SIDE * 2 - GAP * (COLS - 1)) / COLS;
 const PADDLE_W = 84, PADDLE_H = 14, PADDLE_Y = H - 50, PADDLE_SPEED = 560;
 const BALL_R = 7, BASE_SPEED = 340, MAX_SPEED = 640;
 
+// アイテム：ブロックを壊すと ITEM_CHANCE の確率で落ちてくる。パドルで受け止めると効果が出る
+const ITEM_CHANCE = 0.15, ITEM_FALL = 150, ITEM_W = 40, ITEM_H = 20;
+const WIDE_SCALE = 1.6, SLOW_SCALE = 0.7, BIG_R = 12;       // 効果の大きさ
+const ITEM_COLOR = '#f2f4ff';   // 落ちてくるカプセルは全部同じ見た目（取るまで中身は分からない）
+const ITEMS = {
+  wide: { label: 'ワイド', color: '#59e08a', time: 10 },
+  slow: { label: 'スロー', color: '#6ad1ff', time: 8 },
+  big:  { label: 'ビッグ', color: '#ff9f43', time: 10 },
+  life: { label: '1UP',   color: '#ff6fae', time: 0 },   // time:0 は即時効果
+};
+
 // ブロックの色と得点（'H' は2回当てないと壊れない硬いブロック）
 const KINDS = {
   a: { color: '#ff6fae', pts: 50 },
@@ -117,9 +128,10 @@ function beep(freq, dur = 0.06, type = 'square', vol = 0.06) {
 // ===== ゲームの状態 =====
 let mode = 'title';   // title / serve / play / pause / over / clear / win
 let score = 0, lives = 3, level = 0, best = 0;
-let bricks = [], particles = [], trail = [];
+let bricks = [], particles = [], trail = [], items = [], popups = [];
+const effects = { wide: 0, slow: 0, big: 0 };   // 各効果の残り秒数
 const paddle = { x: W / 2 - PADDLE_W / 2, w: PADDLE_W };
-const ball = { x: 0, y: 0, vx: 0, vy: 0, speed: BASE_SPEED };
+const ball = { x: 0, y: 0, vx: 0, vy: 0, speed: BASE_SPEED, r: BALL_R, scale: 1 };   // scale: スロー効果の倍率
 const keys = {};
 
 try { best = +localStorage.getItem('breakout-best') || 0; } catch (e) {}
@@ -141,13 +153,14 @@ function loadLevel(n) {
 function serve() {           // ボールをパドルの上に乗せた状態にする
   mode = 'serve';
   ball.speed = BASE_SPEED + level * 30;
-  trail = [];
+  trail = []; items = []; popups = [];
+  effects.wide = effects.slow = effects.big = 0;   // 効果は仕切り直しでリセット
 }
 
 function launch() {          // ボールを発射する（少しだけ斜めに）
   const a = (Math.random() * 0.6 - 0.3);
-  ball.vx = ball.speed * Math.sin(a);
-  ball.vy = -ball.speed * Math.cos(a);
+  ball.vx = ball.speed * ball.scale * Math.sin(a);
+  ball.vy = -ball.speed * ball.scale * Math.cos(a);
   mode = 'play';
   beep(660, 0.08);
 }
@@ -185,10 +198,27 @@ function burst(x, y, color) {
 
 // ===== 毎フレームの更新処理 =====
 function update(dt) {
+  updateEffects(dt);
   // パドル：キーボード操作
   if (keys.ArrowLeft || keys.a) paddle.x -= PADDLE_SPEED * dt;
   if (keys.ArrowRight || keys.d) paddle.x += PADDLE_SPEED * dt;
   paddle.x = Math.max(0, Math.min(W - paddle.w, paddle.x));
+
+  // アイテムを落とし、パドルで受け止めたか調べる（プレイ中だけ）
+  if (mode === 'play') {
+    for (const it of items) it.y += ITEM_FALL * dt;
+    for (const it of items) {
+      if (it.y + ITEM_H / 2 >= PADDLE_Y && it.y - ITEM_H / 2 <= PADDLE_Y + PADDLE_H &&
+          it.x + ITEM_W / 2 >= paddle.x && it.x - ITEM_W / 2 <= paddle.x + paddle.w) {
+        it.got = true; pickItem(it.type);
+      }
+    }
+    items = items.filter(it => !it.got && it.y < H + ITEM_H);   // 取った・落ちたものは消す
+  }
+
+  // 取得表示を上に動かして、時間が来たら消す
+  popups = popups.filter(p => (p.life -= dt) > 0);
+  for (const p of popups) p.y -= 30 * dt;
 
   // 破片を動かす
   particles = particles.filter(p => (p.life -= dt) > 0);
@@ -196,14 +226,14 @@ function update(dt) {
 
   if (mode === 'serve' || mode === 'title') {      // 発射前はボールがパドルについてくる
     ball.x = paddle.x + paddle.w / 2;
-    ball.y = PADDLE_Y - BALL_R - 1;
+    ball.y = PADDLE_Y - ball.r - 1;
     return;
   }
   if (mode !== 'play') return;
 
   // 速いボールがブロックをすり抜けないよう、小さな歩幅に分けて動かす
   const dist = Math.hypot(ball.vx, ball.vy) * dt;
-  const steps = Math.ceil(dist / (BALL_R * 0.8));
+  const steps = Math.ceil(dist / (ball.r * 0.8));
   for (let i = 0; i < steps && mode === 'play'; i++) step(dt / steps);
 
   trail.push({ x: ball.x, y: ball.y });
@@ -215,33 +245,33 @@ function step(dt) {
   ball.y += ball.vy * dt;
 
   // 壁で跳ね返る
-  if (ball.x < BALL_R) { ball.x = BALL_R; ball.vx = Math.abs(ball.vx); beep(300, 0.03); }
-  if (ball.x > W - BALL_R) { ball.x = W - BALL_R; ball.vx = -Math.abs(ball.vx); beep(300, 0.03); }
-  if (ball.y < BALL_R) { ball.y = BALL_R; ball.vy = Math.abs(ball.vy); beep(300, 0.03); }
+  if (ball.x < ball.r) { ball.x = ball.r; ball.vx = Math.abs(ball.vx); beep(300, 0.03); }
+  if (ball.x > W - ball.r) { ball.x = W - ball.r; ball.vx = -Math.abs(ball.vx); beep(300, 0.03); }
+  if (ball.y < ball.r) { ball.y = ball.r; ball.vy = Math.abs(ball.vy); beep(300, 0.03); }
 
   // 下に落ちたらミス
-  if (ball.y > H + BALL_R) { loseLife(); return; }
+  if (ball.y > H + ball.r) { loseLife(); return; }
 
   // パドルに当たった：当たった位置で跳ね返る角度が変わる
   if (ball.vy > 0 &&
-      ball.y + BALL_R >= PADDLE_Y && ball.y - BALL_R <= PADDLE_Y + PADDLE_H &&
-      ball.x >= paddle.x - BALL_R && ball.x <= paddle.x + paddle.w + BALL_R) {
+      ball.y + ball.r >= PADDLE_Y && ball.y - ball.r <= PADDLE_Y + PADDLE_H &&
+      ball.x >= paddle.x - ball.r && ball.x <= paddle.x + paddle.w + ball.r) {
     const hit = (ball.x - (paddle.x + paddle.w / 2)) / (paddle.w / 2);   // -1（左端）〜 1（右端）
     const angle = Math.max(-1, Math.min(1, hit)) * (Math.PI / 3);        // 最大60度
-    ball.vx = ball.speed * Math.sin(angle);
-    ball.vy = -ball.speed * Math.cos(angle);
-    ball.y = PADDLE_Y - BALL_R;
+    ball.vx = ball.speed * ball.scale * Math.sin(angle);
+    ball.vy = -ball.speed * ball.scale * Math.cos(angle);
+    ball.y = PADDLE_Y - ball.r;
     beep(440, 0.05);
   }
 
   // ブロックとの当たり判定（1歩につき1個まで）
   for (const b of bricks) {
-    if (ball.x + BALL_R < b.x || ball.x - BALL_R > b.x + BRICK_W ||
-        ball.y + BALL_R < b.y || ball.y - BALL_R > b.y + BRICK_H) continue;
+    if (ball.x + ball.r < b.x || ball.x - ball.r > b.x + BRICK_W ||
+        ball.y + ball.r < b.y || ball.y - ball.r > b.y + BRICK_H) continue;
 
     // めり込みが浅い方向に跳ね返す
-    const ox = Math.min(ball.x + BALL_R - b.x, b.x + BRICK_W - (ball.x - BALL_R));
-    const oy = Math.min(ball.y + BALL_R - b.y, b.y + BRICK_H - (ball.y - BALL_R));
+    const ox = Math.min(ball.x + ball.r - b.x, b.x + BRICK_W - (ball.x - ball.r));
+    const oy = Math.min(ball.y + ball.r - b.y, b.y + BRICK_H - (ball.y - ball.r));
     if (ox < oy) ball.vx = ball.x < b.x + BRICK_W / 2 ? -Math.abs(ball.vx) : Math.abs(ball.vx);
     else ball.vy = ball.y < b.y + BRICK_H / 2 ? -Math.abs(ball.vy) : Math.abs(ball.vy);
 
@@ -257,16 +287,55 @@ function hitBrick(b) {
 
   bricks.splice(bricks.indexOf(b), 1);
   burst(b.x + BRICK_W / 2, b.y + BRICK_H / 2, k.color);
+  dropItem(b.x + BRICK_W / 2, b.y + BRICK_H / 2);
   score += k.pts;
   beep(520 + Math.random() * 300, 0.07);
 
   // ブロックを壊すたびに少しずつ速くなる
   ball.speed = Math.min(MAX_SPEED, ball.speed + 4);
   const s = Math.hypot(ball.vx, ball.vy);
-  ball.vx *= ball.speed / s; ball.vy *= ball.speed / s;
+  const target = ball.speed * ball.scale;
+  ball.vx *= target / s; ball.vy *= target / s;
   updateHud();
 
   if (bricks.length === 0) clearLevel();
+}
+
+// ===== アイテム =====
+function dropItem(x, y) {
+  if (Math.random() >= ITEM_CHANCE) return;
+  const types = Object.keys(ITEMS);
+  items.push({ x, y, type: types[Math.floor(Math.random() * types.length)] });
+}
+
+function pickItem(type) {
+  const it = ITEMS[type];
+  score += 100;
+  // 取ったアイテムの名前を、パドルの近くに一瞬だけ表示する
+  popups.push({ text: it.label + (type === 'life' ? '' : '！'), x: paddle.x + paddle.w / 2, y: PADDLE_Y - 18, life: 1.2, color: it.color });
+  if (type === 'life') { lives++; beep(880, 0.15, 'triangle', 0.1); }
+  else { effects[type] = it.time; beep(700, 0.1, 'triangle', 0.1); }   // 取り直すと時間が延びる
+  updateHud();
+}
+
+// 効果の残り時間を減らし、効果に合わせてパドルとボールの状態を変える
+function updateEffects(dt) {
+  if (mode === 'play') for (const k in effects) effects[k] = Math.max(0, effects[k] - dt);
+
+  // ワイド：パドルの中心を保ったまま幅を変える
+  const w = PADDLE_W * (effects.wide > 0 ? WIDE_SCALE : 1);
+  if (w !== paddle.w) { paddle.x -= (w - paddle.w) / 2; paddle.w = w; }
+
+  // ビッグ：ボールの半径を変える
+  ball.r = effects.big > 0 ? BIG_R : BALL_R;
+
+  // スロー：倍率が変わった瞬間に、飛んでいるボールの速さも合わせる
+  const sc = effects.slow > 0 ? SLOW_SCALE : 1;
+  if (sc !== ball.scale) {
+    const s = Math.hypot(ball.vx, ball.vy);
+    if (s > 0) { ball.vx *= sc / ball.scale; ball.vy *= sc / ball.scale; }
+    ball.scale = sc;
+  }
 }
 
 function loseLife() {
@@ -325,6 +394,35 @@ function draw() {
   }
   ctx.globalAlpha = 1;
 
+  // アイテム（色つきカプセルに文字）
+  ctx.font = '16px "DotGothic16", sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  for (const it of items) {
+    roundRect(it.x - ITEM_W / 2, it.y - ITEM_H / 2, ITEM_W, ITEM_H, 10, ITEM_COLOR);
+    ctx.fillStyle = '#1a1300'; ctx.fillText('?', it.x, it.y + 1);
+  }
+  ctx.textBaseline = 'alphabetic';
+
+  // 取得表示（アイテム名がふわっと上がって消える）
+  ctx.font = '22px "DotGothic16", sans-serif'; ctx.textAlign = 'center';
+  for (const p of popups) {
+    ctx.globalAlpha = Math.min(1, p.life / 0.5);
+    ctx.lineWidth = 4; ctx.strokeStyle = '#0d1640'; ctx.strokeText(p.text, p.x, p.y);
+    ctx.fillStyle = p.color; ctx.fillText(p.text, p.x, p.y);
+  }
+  ctx.globalAlpha = 1;
+
+  // 効果中の表示（画面の左下に、残り秒数）
+  let ex = 10;
+  for (const k in effects) {
+    if (effects[k] <= 0) continue;
+    const d = ITEMS[k], tw = 84;
+    roundRect(ex, H - 24, tw, 18, 9, '#00000088');
+    roundRect(ex, H - 24, tw * effects[k] / d.time, 18, 9, d.color + 'cc');
+    ctx.fillStyle = '#fff'; ctx.font = '13px "DotGothic16", sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText(`${d.label} ${Math.ceil(effects[k])}`, ex + tw / 2, H - 11);
+    ex += tw + 6;
+  }
+
   // パドル
   roundRect(paddle.x, PADDLE_Y + 4, paddle.w, PADDLE_H, 7, '#00000066');
   roundRect(paddle.x, PADDLE_Y, paddle.w, PADDLE_H, 7, '#ffd23f');
@@ -334,11 +432,11 @@ function draw() {
   trail.forEach((t, i) => {
     ctx.globalAlpha = (i + 1) / trail.length * 0.35;
     ctx.fillStyle = '#ffd23f';
-    ctx.beginPath(); ctx.arc(t.x, t.y, BALL_R * (i + 1) / trail.length, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(t.x, t.y, ball.r * (i + 1) / trail.length, 0, Math.PI * 2); ctx.fill();
   });
   ctx.globalAlpha = 1;
   ctx.fillStyle = '#fff';
-  ctx.beginPath(); ctx.arc(ball.x, ball.y, BALL_R, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(ball.x, ball.y, ball.r, 0, Math.PI * 2); ctx.fill();
 
   if (mode === 'serve') {
     ctx.fillStyle = '#fff'; ctx.font = '18px "DotGothic16", sans-serif'; ctx.textAlign = 'center';
