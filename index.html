@@ -76,11 +76,12 @@ const BALL_R = 7, BASE_SPEED = 340, MAX_SPEED = 640;
 // アイテム：ブロックを壊すと ITEM_CHANCE の確率で落ちてくる。パドルで受け止めると効果が出る
 const ITEM_CHANCE = 0.15, ITEM_FALL = 150, ITEM_W = 40, ITEM_H = 20;
 const WIDE_SCALE = 1.6, SLOW_SCALE = 0.7, BIG_R = 12;       // 効果の大きさ
+const ITEM_COLOR = '#f2f4ff';   // 落ちてくるカプセルは全部同じ見た目（取るまで中身は分からない）
 const ITEMS = {
-  wide: { label: 'ワイド', mark: 'W', color: '#59e08a', time: 10 },
-  slow: { label: 'スロー', mark: 'S', color: '#6ad1ff', time: 8 },
-  big:  { label: 'ビッグ', mark: 'B', color: '#ff9f43', time: 10 },
-  life: { label: '1UP',   mark: '+', color: '#ff6fae', time: 0 },   // time:0 は即時効果
+  wide: { label: 'ワイド', color: '#59e08a', time: 10 },
+  slow: { label: 'スロー', color: '#6ad1ff', time: 8 },
+  big:  { label: 'ビッグ', color: '#ff9f43', time: 10 },
+  life: { label: '1UP',   color: '#ff6fae', time: 0 },   // time:0 は即時効果
 };
 
 // ブロックの色と得点（'H' は2回当てないと壊れない硬いブロック）
@@ -127,7 +128,7 @@ function beep(freq, dur = 0.06, type = 'square', vol = 0.06) {
 // ===== ゲームの状態 =====
 let mode = 'title';   // title / serve / play / pause / over / clear / win
 let score = 0, lives = 3, level = 0, best = 0;
-let bricks = [], particles = [], trail = [], items = [];
+let bricks = [], particles = [], trail = [], items = [], popups = [];
 const effects = { wide: 0, slow: 0, big: 0 };   // 各効果の残り秒数
 const paddle = { x: W / 2 - PADDLE_W / 2, w: PADDLE_W };
 const ball = { x: 0, y: 0, vx: 0, vy: 0, speed: BASE_SPEED, r: BALL_R, scale: 1 };   // scale: スロー効果の倍率
@@ -152,7 +153,7 @@ function loadLevel(n) {
 function serve() {           // ボールをパドルの上に乗せた状態にする
   mode = 'serve';
   ball.speed = BASE_SPEED + level * 30;
-  trail = []; items = [];
+  trail = []; items = []; popups = [];
   effects.wide = effects.slow = effects.big = 0;   // 効果は仕切り直しでリセット
 }
 
@@ -214,6 +215,10 @@ function update(dt) {
     }
     items = items.filter(it => !it.got && it.y < H + ITEM_H);   // 取った・落ちたものは消す
   }
+
+  // 取得表示を上に動かして、時間が来たら消す
+  popups = popups.filter(p => (p.life -= dt) > 0);
+  for (const p of popups) p.y -= 30 * dt;
 
   // 破片を動かす
   particles = particles.filter(p => (p.life -= dt) > 0);
@@ -306,6 +311,8 @@ function dropItem(x, y) {
 function pickItem(type) {
   const it = ITEMS[type];
   score += 100;
+  // 取ったアイテムの名前を、パドルの近くに一瞬だけ表示する
+  popups.push({ text: it.label + (type === 'life' ? '' : '！'), x: paddle.x + paddle.w / 2, y: PADDLE_Y - 18, life: 1.2, color: it.color });
   if (type === 'life') { lives++; beep(880, 0.15, 'triangle', 0.1); }
   else { effects[type] = it.time; beep(700, 0.1, 'triangle', 0.1); }   // 取り直すと時間が延びる
   updateHud();
@@ -390,11 +397,19 @@ function draw() {
   // アイテム（色つきカプセルに文字）
   ctx.font = '16px "DotGothic16", sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   for (const it of items) {
-    const d = ITEMS[it.type];
-    roundRect(it.x - ITEM_W / 2, it.y - ITEM_H / 2, ITEM_W, ITEM_H, 10, d.color);
-    ctx.fillStyle = '#1a1300'; ctx.fillText(d.mark, it.x, it.y + 1);
+    roundRect(it.x - ITEM_W / 2, it.y - ITEM_H / 2, ITEM_W, ITEM_H, 10, ITEM_COLOR);
+    ctx.fillStyle = '#1a1300'; ctx.fillText('?', it.x, it.y + 1);
   }
   ctx.textBaseline = 'alphabetic';
+
+  // 取得表示（アイテム名がふわっと上がって消える）
+  ctx.font = '22px "DotGothic16", sans-serif'; ctx.textAlign = 'center';
+  for (const p of popups) {
+    ctx.globalAlpha = Math.min(1, p.life / 0.5);
+    ctx.lineWidth = 4; ctx.strokeStyle = '#0d1640'; ctx.strokeText(p.text, p.x, p.y);
+    ctx.fillStyle = p.color; ctx.fillText(p.text, p.x, p.y);
+  }
+  ctx.globalAlpha = 1;
 
   // 効果中の表示（画面の左下に、残り秒数）
   let ex = 10;
