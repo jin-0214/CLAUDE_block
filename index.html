@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ブロック崩し</title>
+<meta name="claude:search" content="ブラウザで遊べるブロック崩しゲーム。パドルを動かしてボールを打ち返し、カラフルなブロックをすべて壊すとステージクリア。マウス、タッチ、キーボードで操作でき、3つのステージとハイスコア記録がある。Breakout やアルカノイド系のアーケードゲーム。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=DotGothic16&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#1f3fbf;--deep:#122a8a;--ink:#fff;--accent:#ffd23f;--field:#0d1640}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "DotGothic16",system-ui,sans-serif;overflow-x:clip;min-height:100svh;display:flex;flex-direction:column;align-items:center}
+header{width:100%;max-width:560px;padding:16px 16px 8px;display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap}
+h1{margin:0;font-size:32px;line-height:1.05;font-weight:400;letter-spacing:.04em}
+header p{margin:0;font-size:14px;opacity:.85}
+main{width:100%;max-width:560px;padding:0 16px 16px;display:flex;flex-direction:column;align-items:center}
+.cab{width:min(100%,calc((100svh - 190px) * .75 + 24px));min-width:280px;background:var(--deep);border-radius:20px;padding:12px;box-shadow:0 12px 0 #0b1d66,0 20px 40px #0006}
+.hud{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin-bottom:10px;text-align:center}
+.hud div{background:#0b1d66;border-radius:10px;padding:4px 2px}
+.hud span{display:block;font-size:13px;opacity:.75}
+.hud b{display:block;font-weight:400;font-size:20px;line-height:1.2;color:var(--accent)}
+.screen{position:relative;aspect-ratio:3/4;border-radius:12px;overflow:hidden;background:var(--field)}
+canvas{display:block;width:100%;height:100%;touch-action:none;cursor:none}
+.ov{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;text-align:center;background:#0d1640cc;padding:24px}
+.ov[hidden]{display:none}
+.ov h2{margin:0;font-size:40px;line-height:1.05;font-weight:400;color:var(--accent)}
+.ov p{margin:0;font-size:16px;max-width:28ch}
+button{font:inherit;color:#1a1300;background:var(--accent);border:0;border-radius:12px;min-height:44px;padding:8px 22px;font-size:18px;cursor:pointer;box-shadow:0 4px 0 #b8901a}
+button:active{transform:translateY(2px);box-shadow:0 2px 0 #b8901a}
+button:focus-visible{outline:3px solid #fff;outline-offset:3px}
+.bar{display:flex;gap:8px;justify-content:center;margin-top:12px}
+.bar button{background:#2e54e0;color:#fff;box-shadow:0 4px 0 #0b1d66;font-size:15px}
+.help{margin:14px 0 0;font-size:14px;opacity:.85;text-align:center}
+kbd{font:inherit;background:#0b1d66;border-radius:6px;padding:0 6px}
+</style>
+</head>
+<body>
+<header>
+  <h1>ブロック崩し</h1>
+  <p>全3ステージ、すべて壊せばクリア</p>
+</header>
+<main>
+  <div class="cab">
+    <div class="hud">
+      <div><span>スコア</span><b id="score">0</b></div>
+      <div><span>ステージ</span><b id="level">1</b></div>
+      <div><span>残機</span><b id="lives">3</b></div>
+      <div><span>ハイスコア</span><b id="best">0</b></div>
+    </div>
+    <div class="screen">
+      <canvas id="cv" aria-label="ゲーム画面"></canvas>
+      <div class="ov" id="ov">
+        <h2 id="ovT">ブロック崩し</h2>
+        <p id="ovP">パドルでボールを打ち返して、ブロックを全部こわそう</p>
+        <button id="ovB">スタート</button>
+      </div>
+    </div>
+    <div class="bar">
+      <button id="pauseB">一時停止</button>
+      <button id="soundB">音：オン</button>
+    </div>
+  </div>
+  <p class="help">マウス・指でパドル移動 ／ <kbd>←</kbd><kbd>→</kbd> でも可<br>クリック・タップ・<kbd>Space</kbd> で発射、<kbd>P</kbd> で一時停止</p>
+</main>
+
+<script>
+{
+// ===== 設定（ここの数字を変えるとゲームの感触が変わります） =====
+const W = 480, H = 640;          // ゲーム画面の論理サイズ
+const COLS = 10, BRICK_H = 20, GAP = 4, SIDE = 16, TOP = 70;
+const BRICK_W = (W - SIDE * 2 - GAP * (COLS - 1)) / COLS;
+const PADDLE_W = 84, PADDLE_H = 14, PADDLE_Y = H - 50, PADDLE_SPEED = 560;
+const BALL_R = 7, BASE_SPEED = 340, MAX_SPEED = 640;
+
+// ブロックの色と得点（'H' は2回当てないと壊れない硬いブロック）
+const KINDS = {
+  a: { color: '#ff6fae', pts: 50 },
+  b: { color: '#ff9f43', pts: 40 },
+  c: { color: '#ffd23f', pts: 30 },
+  d: { color: '#6ad1ff', pts: 20 },
+  e: { color: '#c9b8ff', pts: 10 },
+  H: { color: '#e4e8f2', pts: 80, hp: 2 },
+};
+
+// ステージは文字で描きます。'.' は空き。自分で新しいステージを足してみよう
+const LEVELS = [
+  ['aaaaaaaaaa', 'bbbbbbbbbb', 'cccccccccc', 'dddddddddd', 'eeeeeeeeee'],
+  ['....aa....', '...bbbb...', '..cccccc..', '.dddddddd.', 'eeeeeeeeee', 'eeeeeeeeee'],
+  ['HaHaHaHaHa', 'bbbbbbbbbb', 'c.c.c.c.c.', 'dddddddddd', 'HHHH..HHHH', 'eeeeeeeeee'],
+];
+
+// ===== 画面の準備 =====
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const $ = id => document.getElementById(id);
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cv.width = W * dpr; cv.height = H * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+resize();
+window.addEventListener('resize', resize);
+
+// ===== 音（Web Audio で短いピコ音を鳴らす） =====
+let ac = null, soundOn = true;
+function beep(freq, dur = 0.06, type = 'square', vol = 0.06) {
+  if (!ac || !soundOn) return;
+  const o = ac.createOscillator(), g = ac.createGain();
+  o.type = type; o.frequency.value = freq;
+  g.gain.setValueAtTime(vol, ac.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + dur);
+  o.connect(g).connect(ac.destination);
+  o.start(); o.stop(ac.currentTime + dur);
+}
+
+// ===== ゲームの状態 =====
+let mode = 'title';   // title / serve / play / pause / over / clear / win
+let score = 0, lives = 3, level = 0, best = 0;
+let bricks = [], particles = [], trail = [];
+const paddle = { x: W / 2 - PADDLE_W / 2, w: PADDLE_W };
+const ball = { x: 0, y: 0, vx: 0, vy: 0, speed: BASE_SPEED };
+const keys = {};
+
+try { best = +localStorage.getItem('breakout-best') || 0; } catch (e) {}
+
+function loadLevel(n) {
+  bricks = [];
+  LEVELS[n].forEach((row, r) => {
+    [...row].forEach((ch, c) => {
+      const k = KINDS[ch];
+      if (!k) return;
+      bricks.push({
+        x: SIDE + c * (BRICK_W + GAP), y: TOP + r * (BRICK_H + GAP),
+        kind: ch, hp: k.hp || 1,
+      });
+    });
+  });
+}
+
+function serve() {           // ボールをパドルの上に乗せた状態にする
+  mode = 'serve';
+  ball.speed = BASE_SPEED + level * 30;
+  trail = [];
+}
+
+function launch() {          // ボールを発射する（少しだけ斜めに）
+  const a = (Math.random() * 0.6 - 0.3);
+  ball.vx = ball.speed * Math.sin(a);
+  ball.vy = -ball.speed * Math.cos(a);
+  mode = 'play';
+  beep(660, 0.08);
+}
+
+function newGame() {
+  score = 0; lives = 3; level = 0;
+  loadLevel(level); serve(); hideOverlay(); updateHud();
+}
+
+// ===== 画面に重ねるメッセージ =====
+function showOverlay(t, p, btn) {
+  $('ovT').textContent = t; $('ovP').textContent = p; $('ovB').textContent = btn;
+  $('ov').hidden = false; $('ovB').focus();
+}
+function hideOverlay() { $('ov').hidden = true; }
+
+function updateHud() {
+  if (score > best) {
+    best = score;
+    try { localStorage.setItem('breakout-best', best); } catch (e) {}
+  }
+  $('score').textContent = score;
+  $('level').textContent = level + 1;
+  $('lives').textContent = lives;
+  $('best').textContent = best;
+}
+
+// ===== 破片エフェクト =====
+function burst(x, y, color) {
+  for (let i = 0; i < 10; i++) {
+    const a = Math.random() * Math.PI * 2, s = 60 + Math.random() * 160;
+    particles.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s - 60, life: 0.6, color });
+  }
+}
+
+// ===== 毎フレームの更新処理 =====
+function update(dt) {
+  // パドル：キーボード操作
+  if (keys.ArrowLeft || keys.a) paddle.x -= PADDLE_SPEED * dt;
+  if (keys.ArrowRight || keys.d) paddle.x += PADDLE_SPEED * dt;
+  paddle.x = Math.max(0, Math.min(W - paddle.w, paddle.x));
+
+  // 破片を動かす
+  particles = particles.filter(p => (p.life -= dt) > 0);
+  for (const p of particles) { p.vy += 500 * dt; p.x += p.vx * dt; p.y += p.vy * dt; }
+
+  if (mode === 'serve' || mode === 'title') {      // 発射前はボールがパドルについてくる
+    ball.x = paddle.x + paddle.w / 2;
+    ball.y = PADDLE_Y - BALL_R - 1;
+    return;
+  }
+  if (mode !== 'play') return;
+
+  // 速いボールがブロックをすり抜けないよう、小さな歩幅に分けて動かす
+  const dist = Math.hypot(ball.vx, ball.vy) * dt;
+  const steps = Math.ceil(dist / (BALL_R * 0.8));
+  for (let i = 0; i < steps && mode === 'play'; i++) step(dt / steps);
+
+  trail.push({ x: ball.x, y: ball.y });
+  if (trail.length > 8) trail.shift();
+}
+
+function step(dt) {
+  ball.x += ball.vx * dt;
+  ball.y += ball.vy * dt;
+
+  // 壁で跳ね返る
+  if (ball.x < BALL_R) { ball.x = BALL_R; ball.vx = Math.abs(ball.vx); beep(300, 0.03); }
+  if (ball.x > W - BALL_R) { ball.x = W - BALL_R; ball.vx = -Math.abs(ball.vx); beep(300, 0.03); }
+  if (ball.y < BALL_R) { ball.y = BALL_R; ball.vy = Math.abs(ball.vy); beep(300, 0.03); }
+
+  // 下に落ちたらミス
+  if (ball.y > H + BALL_R) { loseLife(); return; }
+
+  // パドルに当たった：当たった位置で跳ね返る角度が変わる
+  if (ball.vy > 0 &&
+      ball.y + BALL_R >= PADDLE_Y && ball.y - BALL_R <= PADDLE_Y + PADDLE_H &&
+      ball.x >= paddle.x - BALL_R && ball.x <= paddle.x + paddle.w + BALL_R) {
+    const hit = (ball.x - (paddle.x + paddle.w / 2)) / (paddle.w / 2);   // -1（左端）〜 1（右端）
+    const angle = Math.max(-1, Math.min(1, hit)) * (Math.PI / 3);        // 最大60度
+    ball.vx = ball.speed * Math.sin(angle);
+    ball.vy = -ball.speed * Math.cos(angle);
+    ball.y = PADDLE_Y - BALL_R;
+    beep(440, 0.05);
+  }
+
+  // ブロックとの当たり判定（1歩につき1個まで）
+  for (const b of bricks) {
+    if (ball.x + BALL_R < b.x || ball.x - BALL_R > b.x + BRICK_W ||
+        ball.y + BALL_R < b.y || ball.y - BALL_R > b.y + BRICK_H) continue;
+
+    // めり込みが浅い方向に跳ね返す
+    const ox = Math.min(ball.x + BALL_R - b.x, b.x + BRICK_W - (ball.x - BALL_R));
+    const oy = Math.min(ball.y + BALL_R - b.y, b.y + BRICK_H - (ball.y - BALL_R));
+    if (ox < oy) ball.vx = ball.x < b.x + BRICK_W / 2 ? -Math.abs(ball.vx) : Math.abs(ball.vx);
+    else ball.vy = ball.y < b.y + BRICK_H / 2 ? -Math.abs(ball.vy) : Math.abs(ball.vy);
+
+    hitBrick(b);
+    break;
+  }
+}
+
+function hitBrick(b) {
+  b.hp--;
+  const k = KINDS[b.kind];
+  if (b.hp > 0) { beep(220, 0.06, 'triangle', 0.1); return; }
+
+  bricks.splice(bricks.indexOf(b), 1);
+  burst(b.x + BRICK_W / 2, b.y + BRICK_H / 2, k.color);
+  score += k.pts;
+  beep(520 + Math.random() * 300, 0.07);
+
+  // ブロックを壊すたびに少しずつ速くなる
+  ball.speed = Math.min(MAX_SPEED, ball.speed + 4);
+  const s = Math.hypot(ball.vx, ball.vy);
+  ball.vx *= ball.speed / s; ball.vy *= ball.speed / s;
+  updateHud();
+
+  if (bricks.length === 0) clearLevel();
+}
+
+function loseLife() {
+  lives--; updateHud();
+  beep(160, 0.3, 'sawtooth', 0.08);
+  if (lives <= 0) {
+    mode = 'over';
+    showOverlay('ゲームオーバー', `スコア ${score}　ハイスコア ${best}`, 'もう一度');
+  } else serve();
+}
+
+function clearLevel() {
+  [523, 659, 784, 1046].forEach((f, i) => setTimeout(() => beep(f, 0.12), i * 90));
+  if (level + 1 >= LEVELS.length) {
+    mode = 'win';
+    showOverlay('全ステージクリア！', `最終スコア ${score}`, 'もう一度遊ぶ');
+  } else {
+    mode = 'clear';
+    showOverlay(`ステージ ${level + 1} クリア`, `スコア ${score}`, '次のステージへ');
+  }
+}
+
+// ===== 描画 =====
+function roundRect(x, y, w, h, r, color) {
+  ctx.fillStyle = color;
+  ctx.beginPath(); ctx.roundRect(x, y, w, h, r); ctx.fill();
+}
+
+function draw() {
+  ctx.fillStyle = '#0d1640';
+  ctx.fillRect(0, 0, W, H);
+
+  // 背景の格子
+  ctx.strokeStyle = '#18245c'; ctx.lineWidth = 1;
+  for (let x = 0; x <= W; x += 32) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
+  for (let y = 0; y <= H; y += 32) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+
+  // ブロック
+  for (const b of bricks) {
+    const k = KINDS[b.kind];
+    const cracked = k.hp && b.hp < k.hp;
+    roundRect(b.x, b.y + 3, BRICK_W, BRICK_H, 4, '#00000066');                 // 影
+    roundRect(b.x, b.y, BRICK_W, BRICK_H, 4, cracked ? '#8a93ad' : k.color);   // 本体
+    roundRect(b.x + 3, b.y + 3, BRICK_W - 6, 4, 2, '#ffffff66');               // ツヤ
+    if (cracked) {
+      ctx.strokeStyle = '#3a4260'; ctx.lineWidth = 1.5; ctx.beginPath();
+      ctx.moveTo(b.x + BRICK_W * 0.3, b.y); ctx.lineTo(b.x + BRICK_W * 0.5, b.y + 10);
+      ctx.lineTo(b.x + BRICK_W * 0.4, b.y + BRICK_H); ctx.stroke();
+    }
+  }
+
+  // 破片
+  for (const p of particles) {
+    ctx.globalAlpha = p.life / 0.6;
+    ctx.fillStyle = p.color; ctx.fillRect(p.x - 2, p.y - 2, 4, 4);
+  }
+  ctx.globalAlpha = 1;
+
+  // パドル
+  roundRect(paddle.x, PADDLE_Y + 4, paddle.w, PADDLE_H, 7, '#00000066');
+  roundRect(paddle.x, PADDLE_Y, paddle.w, PADDLE_H, 7, '#ffd23f');
+  roundRect(paddle.x + 6, PADDLE_Y + 3, paddle.w - 12, 3, 2, '#fff6');
+
+  // ボールの残像とボール
+  trail.forEach((t, i) => {
+    ctx.globalAlpha = (i + 1) / trail.length * 0.35;
+    ctx.fillStyle = '#ffd23f';
+    ctx.beginPath(); ctx.arc(t.x, t.y, BALL_R * (i + 1) / trail.length, 0, Math.PI * 2); ctx.fill();
+  });
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.arc(ball.x, ball.y, BALL_R, 0, Math.PI * 2); ctx.fill();
+
+  if (mode === 'serve') {
+    ctx.fillStyle = '#fff'; ctx.font = '18px "DotGothic16", sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText('クリック・タップ・Spaceで発射', W / 2, H / 2 + 60);
+  }
+  if (mode === 'pause') {
+    ctx.fillStyle = '#0d1640aa'; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#ffd23f'; ctx.font = '36px "DotGothic16", sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText('一時停止中', W / 2, H / 2);
+  }
+}
+
+// ===== ゲームループ =====
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min((now - last) / 1000, 1 / 30);   // 間が空いても大きく飛ばないように
+  last = now;
+  update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+// ===== 操作 =====
+function togglePause() {
+  if (mode === 'play') { mode = 'pause'; $('pauseB').textContent = '再開'; }
+  else if (mode === 'pause') { mode = 'play'; $('pauseB').textContent = '一時停止'; }
+}
+
+$('ovB').addEventListener('click', () => {
+  if (!ac) { try { ac = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {} }
+  if (mode === 'title' || mode === 'over' || mode === 'win') newGame();
+  else if (mode === 'clear') { level++; loadLevel(level); serve(); hideOverlay(); updateHud(); }
+});
+
+cv.addEventListener('pointermove', e => {
+  const r = cv.getBoundingClientRect();
+  paddle.x = (e.clientX - r.left) / r.width * W - paddle.w / 2;
+});
+cv.addEventListener('pointerdown', e => {
+  const r = cv.getBoundingClientRect();
+  paddle.x = (e.clientX - r.left) / r.width * W - paddle.w / 2;
+  if (mode === 'serve') launch();
+});
+
+window.addEventListener('keydown', e => {
+  keys[e.key] = true;
+  if (e.key === ' ' && mode === 'serve') { e.preventDefault(); launch(); }
+  if (e.key === 'p' || e.key === 'P' || e.key === 'Escape') togglePause();
+  if (e.key.startsWith('Arrow') || e.key === ' ') e.preventDefault();
+});
+window.addEventListener('keyup', e => { keys[e.key] = false; });
+
+$('pauseB').addEventListener('click', togglePause);
+$('soundB').addEventListener('click', () => {
+  soundOn = !soundOn;
+  $('soundB').textContent = soundOn ? '音：オン' : '音：オフ';
+});
+
+// 別のタブに移ったら自動で一時停止
+document.addEventListener('visibilitychange', () => { if (document.hidden && mode === 'play') togglePause(); });
+
+loadLevel(0); serve(); mode = 'title'; updateHud();
+}
+</script>
+</body>
+</html>
